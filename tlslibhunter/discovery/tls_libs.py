@@ -54,14 +54,54 @@ _PID_LINE_RE = re.compile(r"^PID (\d+)$")
 _MAPS_PERMS_INDEX = 1
 _MAPS_PATH_INDEX = 5
 
+# ``discover`` also reads /proc/<pid>/stat in the maps script, on a ``STAT `` line.
+STAT_LINE_PREFIX = "STAT "
+# Field 22 (starttime) is the 20th field after the ``(comm)`` field.
+_STARTTIME_INDEX_AFTER_COMM = 19
+# Newlines in comm are flattened so a process name cannot fake a ``PID`` line.
+_STAT_COMMAND = 'echo "STAT $(tr "\\n" " " </proc/$p/stat 2>/dev/null)"; '
 
-def build_maps_scan_script(pids: Iterable[int]) -> str:
+
+def build_maps_scan_script(pids: Iterable[int], with_stat: bool = False) -> str:
     """One-shot (mksh compatible) script printing each PID's executable mappings after ``PID <pid>``.
 
-    PIDs are coerced to int to prevent shell injection; no single quotes (see ``as_root``).
+    With ``with_stat`` each section also carries the PID's ``/proc/<pid>/stat`` on a
+    ``STAT `` line (see :func:`parse_stat_starttimes`). PIDs are coerced to int to
+    prevent shell injection; no single quotes (see ``as_root``).
     """
     pid_list = " ".join(str(int(pid)) for pid in pids)
-    return f'for p in {pid_list}; do echo "PID $p"; grep r-xp /proc/$p/maps 2>/dev/null; done'
+    stat = _STAT_COMMAND if with_stat else ""
+    return f'for p in {pid_list}; do echo "PID $p"; {stat}grep r-xp /proc/$p/maps 2>/dev/null; done'
+
+
+def parse_stat_starttime(stat: str) -> int | None:
+    """Field 22 (starttime) of a ``/proc/<pid>/stat`` line, or None.
+
+    The comm field is in parentheses and may contain spaces and ``)``, so the
+    remaining fields are split after the *last* ``)``.
+    """
+    _, sep, rest = stat.rpartition(")")
+    fields = rest.split()
+    if not sep or len(fields) <= _STARTTIME_INDEX_AFTER_COMM:
+        return None
+    value = fields[_STARTTIME_INDEX_AFTER_COMM]
+    return int(value) if value.isdigit() else None
+
+
+def parse_stat_starttimes(text: str) -> dict[int, int]:
+    """Map PID -> starttime from the ``STAT `` lines of a ``with_stat`` maps script output."""
+    starttimes: dict[int, int] = {}
+    current_pid: int | None = None
+    for line in text.splitlines():
+        pid_match = _PID_LINE_RE.match(line.strip())
+        if pid_match:
+            current_pid = int(pid_match.group(1))
+            continue
+        if current_pid is not None and line.startswith(STAT_LINE_PREFIX):
+            starttime = parse_stat_starttime(line[len(STAT_LINE_PREFIX) :])
+            if starttime is not None:
+                starttimes[current_pid] = starttime
+    return starttimes
 
 
 def is_tls_library_name(basename: str) -> bool:
@@ -103,6 +143,8 @@ def parse_maps_tls_libs(text: str) -> dict[int, list[str]]:
         if pid_match:
             current_pid = int(pid_match.group(1))
             libs.setdefault(current_pid, set())
+            continue
+        if line.startswith(STAT_LINE_PREFIX):
             continue
         label = _tls_label_of(line)
         if label and current_pid is not None:

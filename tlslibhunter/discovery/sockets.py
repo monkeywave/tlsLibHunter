@@ -109,6 +109,14 @@ def is_connected_udp(entry: SocketEntry) -> bool:
     return entry.transport == "udp" and entry.remote_port != 0
 
 
+def is_connected_remote(entry: SocketEntry) -> bool:
+    """True for a socket connected to a real remote peer on any port (not loopback, not unbound)."""
+    if entry.remote_port == 0:
+        return False
+    address = ipaddress.ip_address(entry.remote_addr)
+    return not (address.is_loopback or address.is_unspecified)
+
+
 def socket_evidence(entry: SocketEntry) -> str:
     """Short evidence tag, e.g. ``net:tcp:443``, ``net:udp-connected:443``, ``net:udp-unconnected``."""
     if entry.transport == "tcp":

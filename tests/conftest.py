@@ -29,6 +29,12 @@ def _no_real_adb_for_related_process_hint(monkeypatch):
     monkeypatch.setattr("tlslibhunter.utils.android_related.adb_shell", lambda cmd, serial=None: (1, "no adb in tests"))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_adb_for_discovery(monkeypatch):
+    """Keep ``--all-processes`` discovery ordering (``make_adb_runner``) off real devices."""
+    monkeypatch.setattr("tlslibhunter.discovery.engine.adb_shell", lambda cmd, serial=None: (1, "no adb in tests"))
+
+
 DISCOVERY_FIXTURES = Path(__file__).parent / "fixtures" / "discovery"
 
 # Command prefix -> recorded output from a Pixel 5 (Android 14) Gemini session.

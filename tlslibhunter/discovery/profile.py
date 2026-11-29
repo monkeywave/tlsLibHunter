@@ -9,6 +9,8 @@ from typing import Any
 PROFILE_SCHEMA = "tlslibhunter.profile/1"
 
 ROLE_TARGET = "target"
+# Only the process named exactly like the target package; its ``pkg:xyz``
+# processes and other processes of its UID are siblings.
 ROLE_SIBLING = "sibling"
 ROLE_DELEGATE = "delegate"
 ROLE_SDK_SANDBOX = "sdk_sandbox"
@@ -29,6 +31,15 @@ class Candidate:
     evidence: list[str] = field(default_factory=list)
     # A mapped TLS library backs the socket/hand-off evidence (see discovery.tls_libs).
     confirmed: bool = False
+    # Field 22 of /proc/<pid>/stat (root); with ``pid`` it identifies one process
+    # instance across restarts and PID reuse. Optional, absent in older profiles.
+    starttime: int | None = None
+
+    def same_instance(self, other: Candidate) -> bool:
+        """True if ``other`` is the same process instance (same pid; same starttime when both are known)."""
+        if self.pid != other.pid:
+            return False
+        return self.starttime is None or other.starttime is None or self.starttime == other.starttime
 
     @property
     def is_attributable(self) -> bool:
@@ -36,10 +47,16 @@ class Candidate:
         return self.role != ROLE_SHARED_SYSTEM
 
 
-def gate_packages_from(candidates: list[Candidate]) -> list[str]:
-    """Sorted unique packages of attributable candidates; target packages come first."""
+def gate_packages_from(candidates: list[Candidate], target_package: str | None = None) -> list[str]:
+    """Sorted unique packages of attributable candidates; target packages come first.
+
+    ``target_package`` also counts as a target package when only its ``:xyz``
+    processes (role ``sibling``) are running.
+    """
     attributable = [cand for cand in candidates if cand.is_attributable]
-    targets = sorted({cand.package for cand in attributable if cand.role == ROLE_TARGET})
+    targets = sorted(
+        {cand.package for cand in attributable if cand.role == ROLE_TARGET or cand.package == target_package}
+    )
     others = sorted({cand.package for cand in attributable} - set(targets))
     return targets + others
 
@@ -58,6 +75,9 @@ class Profile:
     # ``discover --probe``: binder interfaces the target called that map to no
     # known package (escaped, capped); optional, absent in older profiles.
     binder_descriptors: list[str] = field(default_factory=list)
+    # Why the result may be incomplete: ``[{"code": ..., "detail": ...}]`` (see
+    # discovery.gaps); optional, absent in older profiles.
+    gaps: list[dict[str, str]] = field(default_factory=list)
     schema: str = PROFILE_SCHEMA
 
     def attributable_candidates(self) -> list[Candidate]:
@@ -75,6 +95,7 @@ class Profile:
             raise ValueError(f"unsupported profile schema: {schema!r} (expected {PROFILE_SCHEMA!r})")
         fields = dict(data)
         fields["candidates"] = [Candidate(**cand) for cand in data.get("candidates", [])]
+        fields["gaps"] = [dict(gap) for gap in data.get("gaps", [])]
         return cls(**fields)
 
     def to_json(self, indent: int | None = 2) -> str:

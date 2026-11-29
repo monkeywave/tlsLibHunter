@@ -39,11 +39,16 @@ _ACTIVITY_RECORD_RE = r"ActivityRecord\{\S+ u\d+ ([A-Za-z0-9_.]+)/"
 
 @dataclass(frozen=True)
 class ProcessEntry:
-    """One row of ``ps -A -o PID,UID,NAME``."""
+    """One row of ``ps -A -o PID,UID,NAME``.
+
+    ``starttime`` (field 22 of ``/proc/<pid>/stat``, clock ticks since boot) is
+    optional; with ``pid`` it tells a restarted or reused PID apart.
+    """
 
     pid: int
     uid: int
     name: str
+    starttime: int | None = None
 
 
 @dataclass

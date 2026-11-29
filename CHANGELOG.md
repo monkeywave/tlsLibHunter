@@ -5,6 +5,76 @@ All notable changes to tlsLibHunter will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This file starts at 0.2.9; earlier versions are documented only in git history.
 
+## [0.4.2]
+
+### Added
+  - **`discover --baseline SECONDS`** — samples an idle period first ("Keep the
+    app idle ..."), then the interaction period ("Use the app now ...").
+    Candidates owning a socket whose inode was not seen in the baseline get
+    `net:new-after-baseline` (with root per PID, without root per
+    UID-attributed socket) and rank first within their role. With root, such
+    new sockets count on **any** non-loopback remote port (`net:tcp:<port>`,
+    `net:udp-connected:<port>`) and their PIDs are fd-scanned; without a
+    baseline the 443/853 filter is unchanged. API:
+    `discover(..., baseline=0.0, on_phase=None, root_style=None)`.
+  - **`Profile.gaps`** — additive field of `tlslibhunter.profile/1`
+    (`[{"code", "detail"}]`, empty by default; older profiles still load):
+    `no_root`, `fd_visibility_incomplete`, `maps_unavailable`,
+    `socket_table_unavailable`, `foreground_unavailable`. Printed as
+    "discovery incomplete: ..." in the table and included in `--json`.
+  - **PID-safe identity** — with root, each attributable candidate's
+    `/proc/<pid>/stat` starttime is read in the same root call as its maps
+    (`Candidate.starttime`, optional `ProcessEntry.starttime`; additive in the
+    profile).
+  - **`su 0` root style** — `detect_root_style()` returns `su-c`, `su0`
+    (`su 0 sh -c '...'`) or None; `as_root(cmd, style="su-c")`. The style is
+    used for every root read (`/proc/net`, fd scan, maps).
+
+### Changed
+  - Merging samples: when a process name reappears as a different instance
+    (new pid, or new starttime), the newer instance replaces the `net:` /
+    `tls_lib:` evidence instead of merging it, so a socket of one instance
+    never confirms a TLS library of another. Other evidence is still merged.
+  - `discover --watch` reports `process_restarted` when the pid **or** the
+    starttime changes.
+  - `--all-processes` (Android) scans related processes in discovery's order:
+    attributable candidates of a single-sample `discover` first, then the
+    remaining related processes; falls back to the previous order on any
+    discovery failure.
+  - The TLS-library maps read now also carries `/proc/<pid>/stat`
+    (`build_maps_scan_script(pids, with_stat=True)`; the default script is
+    unchanged).
+
+### Fixed (on-device testing, Pixel 5 / Android 14)
+  - **Isolated processes and app zygotes are no longer candidates** —
+    processes with an isolated app id (90000–99999, e.g. Chrome's
+    `:sandboxed_process0` renderers) and `<pkg>_zygote` never network; they
+    were listed as `target` because their name prefix matched. They are now
+    skipped before role assignment unless they hold a socket of their own
+    (root, per PID); UID-attributed sockets do not count.
+  - **Role `target` only for the main process** — only the process named
+    exactly like the target package is `target`; its `pkg:xyz` processes are
+    `sibling` (with `same_uid` when they share the target's UID). Isolated
+    processes no longer contribute to the target UIDs. `gate_packages_from(
+    candidates, target_package=None)` keeps the target package first even when
+    only its siblings run.
+  - **`foreground_host` tied to the target's task** — discovery now reads the
+    task headers of `dumpsys activity activities` too
+    (`handoff.ACTIVITIES_COMMAND`). Another app's resumed activity counts as a
+    hand-off (delegate, `foreground_host` + `handoff:task_root`) only if its
+    task (`t<id>` → `Task{... #<id> ...}`) was started by the target
+    (`I=<pkg>/...`, else the affinity of `A=[<uid>:]<affinity>`). A leftover
+    foreground app (e.g. the Google app from an earlier Gemini session) no
+    longer becomes a delegate of Chrome. If the task cannot be parsed (older
+    dumpsys), the previous behaviour is kept and a `foreground_unverified` gap
+    is recorded.
+
+## [0.4.1]
+
+### Fixed
+  - `discovery/tls_libs.py` was missing from the 0.4.0 package (excluded by
+    `.gitignore`).
+
 ## [0.4.0]
 
 ### Added

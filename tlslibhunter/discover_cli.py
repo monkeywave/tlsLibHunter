@@ -10,6 +10,11 @@ With ``--probe`` a small Frida agent first watches which binder interfaces the
 running target calls (launching it if needed) and adds the packages behind
 them as delegates; see :mod:`tlslibhunter.discovery.probe`.
 
+With ``--baseline N`` it first samples N seconds while the app is left idle;
+sockets that only appear afterwards add ``net:new-after-baseline`` evidence
+(and, with root, count on any remote port). Device reads that failed are listed
+as "discovery incomplete" gaps.
+
 With ``--watch`` it keeps sampling and prints one ``tlslibhunter.watch/1`` JSON
 line per change (process added/restarted/gone, new evidence) until Ctrl+C or,
 when given, ``--duration``; see :mod:`tlslibhunter.discovery.watch`.
@@ -25,7 +30,14 @@ from collections.abc import Callable
 
 from tlslibhunter.discovery import probe as probe_mod
 from tlslibhunter.discovery import watch as watch_mod
-from tlslibhunter.discovery.engine import PM_COMMAND, Runner, discover, make_adb_runner
+from tlslibhunter.discovery.engine import (
+    PHASE_BASELINE,
+    PHASE_INTERACT,
+    PM_COMMAND,
+    Runner,
+    discover,
+    make_adb_runner,
+)
 from tlslibhunter.discovery.profile import Candidate, Profile
 from tlslibhunter.discovery.text import MAX_MESSAGE_LENGTH, safe_text
 from tlslibhunter.discovery.topology import parse_pm_packages_uids
@@ -35,6 +47,7 @@ logger = logging.getLogger("tlslibhunter.discover")
 DISCOVER_COMMAND = "discover"
 DEFAULT_DURATION = 20.0
 DEFAULT_INTERVAL = 2.0
+DEFAULT_BASELINE = 0.0
 _TABLE_HEADER = ("PROCESS", "PID", "ROLE", "TLS", "EVIDENCE")
 
 
@@ -59,6 +72,14 @@ def build_discover_parser() -> argparse.ArgumentParser:
         default=DEFAULT_INTERVAL,
         metavar="SEC",
         help=f"Seconds between samples (default: {DEFAULT_INTERVAL:g})",
+    )
+    p.add_argument(
+        "--baseline",
+        type=float,
+        default=DEFAULT_BASELINE,
+        metavar="SEC",
+        help="First sample SEC seconds with the app idle; sockets that appear only afterwards add "
+        "net:new-after-baseline evidence (with root: on any remote port) (default: 0, off)",
     )
     p.add_argument("--json", action="store_true", help="Print the profile as JSON")
     p.add_argument("--write-profile", metavar="PATH", default=None, help="Write the profile JSON to PATH")
@@ -128,7 +149,15 @@ def format_candidate_table(profile: Profile) -> str:
     widths = [max(len(row[col]) for row in rows) for col in range(len(_TABLE_HEADER) - 1)]
     lines = ["  ".join(cell.ljust(width) for cell, width in zip(row[:-1], widths)) + "  " + row[-1] for row in rows]
     summary = f"Target: {safe_text(profile.target_package)}   gate packages: {_safe_list(profile.gate_packages)}"
-    return "\n".join([summary, ""] + lines + _binder_lines(profile))
+    return "\n".join([summary, ""] + lines + _binder_lines(profile) + _gap_lines(profile))
+
+
+def _gap_lines(profile: Profile) -> list[str]:
+    """``discovery incomplete: <code> (<detail>)`` lines; codes and details are escaped and capped."""
+    return [
+        f"discovery incomplete: {safe_text(gap.get('code', ''))} ({safe_text(gap.get('detail', ''))})"
+        for gap in profile.gaps
+    ]
 
 
 def _binder_lines(profile: Profile) -> list[str]:
@@ -148,6 +177,18 @@ def write_profile(profile: Profile, path: str) -> None:
 
 def _print_sampling_cue(duration: float) -> None:
     print(f"Sampling for {duration:g}s - exercise the app now (trigger network activity)...", file=sys.stderr)
+
+
+def phase_printer(baseline: float, duration: float) -> Callable[[str], None]:
+    """``on_phase`` callback telling the user when to keep the app idle and when to use it."""
+
+    def on_phase(phase: str) -> None:
+        if phase == PHASE_BASELINE:
+            print(f"Keep the app idle for {baseline:g} s (baseline)...", file=sys.stderr)
+        elif phase == PHASE_INTERACT:
+            print(f"Use the app now ({duration:g} s) - trigger network activity...", file=sys.stderr)
+
+    return on_phase
 
 
 def _thaw_if_frozen(serial: str | None) -> Callable[[int], None]:
@@ -208,13 +249,26 @@ def run_discover(args: argparse.Namespace, runner: Runner | None = None, frida_p
     if args.watch:
         return run_watch(runner, package, args, probe)
     duration = sampling_duration(args)
-    _print_sampling_cue(duration)
-    profile = discover(runner, package, duration, args.interval, target=args.app, probe=probe)
+    profile = _discover_with_cues(runner, package, duration, args, probe)
     print(render_profile(profile, args.json))
     if args.write_profile:
         write_profile(profile, args.write_profile)
         print(f"Profile written to {args.write_profile}", file=sys.stderr)
     return 0
+
+
+def _discover_with_cues(
+    runner: Runner, package: str, duration: float, args: argparse.Namespace, probe: probe_mod.ProbeResult | None
+) -> Profile:
+    """Run :func:`discover`; with ``--baseline`` the phases are announced, else the classic cue is printed."""
+    baseline = getattr(args, "baseline", DEFAULT_BASELINE) or 0.0
+    if baseline <= 0:
+        _print_sampling_cue(duration)
+        return discover(runner, package, duration, args.interval, target=args.app, probe=probe)
+    on_phase = phase_printer(baseline, duration)
+    return discover(
+        runner, package, duration, args.interval, target=args.app, probe=probe, baseline=baseline, on_phase=on_phase
+    )
 
 
 def stop_event_for(duration: float | None) -> threading.Event:

@@ -10,6 +10,7 @@ import pytest
 from tests.conftest import FixtureRunner
 from tlslibhunter.discovery import engine
 from tlslibhunter.discovery.profile import Candidate
+from tlslibhunter.discovery.tls_libs import build_maps_scan_script
 
 BARD = "com.google.android.apps.bard"
 GSA = "com.google.android.googlequicksearchbox"
@@ -249,7 +250,8 @@ class TestTlsLibConfirmation:
         runner = FixtureRunner({"su -c 'for p in 1;": MAPS_SCAN})
         target, shared = engine.confirm_candidates(runner, self.candidates())
         maps_cmds = [cmd for cmd in runner.commands if "/maps" in cmd]
-        assert maps_cmds == [engine.as_root('for p in 1; do echo "PID $p"; grep r-xp /proc/$p/maps 2>/dev/null; done')]
+        # One root call: maps plus /proc/<pid>/stat (starttime) for the attributable PID only.
+        assert maps_cmds == [engine.as_root(build_maps_scan_script([1], with_stat=True))]
         assert target.evidence == ["tls_lib:libflutter.so"] and target.confirmed
         assert not shared.confirmed and shared.evidence == ["net:tcp:443"]
 

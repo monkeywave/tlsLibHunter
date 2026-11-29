@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from tlslibhunter.discovery.engine import ProbeEvidence, Runner, collect_candidates, detect_root
+from tlslibhunter.discovery.engine import ProbeEvidence, Runner, collect_candidates, resolve_root
 from tlslibhunter.discovery.profile import Candidate
 from tlslibhunter.discovery.topology import validate_package_name
 
@@ -70,7 +70,7 @@ def _change_event(previous: Candidate | None, cand: Candidate, ts: float) -> Wat
     """Event for a process present in the current sample, or None if nothing changed."""
     if previous is None:
         return _event(EVENT_PROCESS_ADDED, cand, cand.evidence, ts)
-    if previous.pid != cand.pid:
+    if not previous.same_instance(cand):
         return _event(EVENT_PROCESS_RESTARTED, cand, cand.evidence, ts)
     new_evidence = [item for item in cand.evidence if item not in previous.evidence]
     return _event(EVENT_EVIDENCE_ADDED, cand, new_evidence, ts) if new_evidence else None
@@ -79,7 +79,8 @@ def _change_event(previous: Candidate | None, cand: Candidate, ts: float) -> Wat
 def diff_candidates(previous: CandidateMap, current: CandidateMap, ts: float = 0.0) -> list[WatchEvent]:
     """Events turning ``previous`` into ``current`` (both keyed by process name).
 
-    New name -> ``process_added``; same name, new pid -> ``process_restarted``;
+    New name -> ``process_added``; same name, new pid (or new ``/proc/<pid>/stat``
+    starttime, when both samples know it) -> ``process_restarted``;
     same pid with evidence not seen before -> ``evidence_added``; name missing
     from ``current`` -> ``process_gone`` (with the last known pid).
     """
@@ -94,7 +95,7 @@ def advance_state(previous: CandidateMap, current: CandidateMap) -> CandidateMap
     state: CandidateMap = {}
     for name, cand in current.items():
         before = previous.get(name)
-        if before is not None and before.pid == cand.pid:
+        if before is not None and before.same_instance(cand):
             cand = replace(cand, evidence=list(dict.fromkeys(before.evidence + cand.evidence)))
         state[name] = cand
     return state
@@ -114,6 +115,7 @@ def watch(
     root: bool | None = None,
     clock: Callable[[], float] = time.time,
     probe_evidence: ProbeEvidence | None = None,
+    root_style: str | None = None,
 ) -> Iterator[WatchEvent]:
     """Yield change events every ``interval`` seconds until ``stop`` is set.
 
@@ -122,10 +124,10 @@ def watch(
     out the interval.
     """
     validate_package_name(target_package)
-    has_root = detect_root(runner) if root is None else root
+    has_root, style = resolve_root(runner, root, root_style)
     known: CandidateMap = {}
     while True:
-        current = by_process(collect_candidates(runner, target_package, has_root, probe_evidence))
+        current = by_process(collect_candidates(runner, target_package, has_root, probe_evidence, root_style=style))
         yield from diff_candidates(known, current, clock())
         known = advance_state(known, current)
         if stop.wait(max(interval, 0.0)):

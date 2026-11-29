@@ -19,6 +19,8 @@ KIND_ISOLATED = "isolated"
 KIND_SYSTEM = "system"
 
 SDK_SANDBOX_NAME_SUFFIX = "_sdk_sandbox"
+# App zygote of a package ("com.android.chrome_zygote"): forks isolated renderers, never networks.
+APP_ZYGOTE_NAME_SUFFIX = "_zygote"
 
 _PM_PACKAGE_LINE_RE = re.compile(r"^package:(\S+)\s+uid:([\d,]+)")
 # Dot-separated identifiers ("com.example.app"): no shell metacharacters can match.
@@ -70,3 +72,13 @@ def processes_for_uids(processes: Iterable[ProcessEntry], uids: Iterable[int]) -
     """Processes whose UID is the same app (same app id and user) as any of ``uids``."""
     wanted = tuple(uids)
     return [proc for proc in processes if any(same_app(proc.uid, uid) for uid in wanted)]
+
+
+def is_app_zygote(proc: ProcessEntry) -> bool:
+    """True for an app zygote process (``<pkg>_zygote``; system ``zygote``/``zygote64`` are not apps)."""
+    return proc.name.endswith(APP_ZYGOTE_NAME_SUFFIX) and "." in proc.name
+
+
+def is_non_networking_process(proc: ProcessEntry) -> bool:
+    """Isolated processes (app id 90000-99999) and app zygotes: they never open sockets themselves."""
+    return classify_process_kind(proc) == KIND_ISOLATED or is_app_zygote(proc)

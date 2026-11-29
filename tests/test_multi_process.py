@@ -6,9 +6,13 @@ import logging
 from tlslibhunter.backends.base import AttachTimeoutError
 from tlslibhunter.cli import build_parser, main
 from tlslibhunter.config import HunterConfig
+from tlslibhunter.discovery.profile import Candidate, Profile
 from tlslibhunter.multi_process import (
     ProcessScanOutcome,
     config_for_pid,
+    discovery_ordered_pids,
+    discovery_package,
+    order_related_pids,
     related_pids_for,
     safe_scan,
     scan_all_processes,
@@ -245,3 +249,90 @@ class TestHintSuppressed:
         monkeypatch.setattr("tlslibhunter.hunter.logger.log", lambda *a: logged.append(a))
         hunter._hint_related_android_processes()
         assert logged == []
+
+
+def _fake_discover(candidates, calls=None):
+    def discover(runner, package, duration=0.0, **kwargs):
+        if calls is not None:
+            calls.append((runner, package, duration))
+        return Profile(target=package, target_package=package, candidates=candidates)
+
+    return discover
+
+
+def _discovered():
+    return [
+        Candidate(6818, BARD, BARD, 10301, "target"),
+        Candidate(26820, f"{GSA}:googleapp", GSA, 10156, "delegate", ["net:new-after-baseline"]),
+        Candidate(568, f"{GSA}:search", GSA, 10156, "delegate", ["net:tcp:443"]),
+        Candidate(9000, "com.google.android.gms", "com.google.android.gms", 10162, "shared_system", ["net:tcp:443"]),
+    ]
+
+
+class TestDiscoveryOrdering:
+    def outcome(self):
+        return ProcessScanOutcome(target="Gemini", result=_result(BARD, 6818, []))
+
+    def test_order_related_pids_puts_discovered_first(self):
+        assert order_related_pids([26820, 568, 6818], [568, 26820, 7000], 6818) == [26820, 568, 7000]
+
+    def test_discovery_orders_attributable_candidates_first(self):
+        calls = []
+        pids = discovery_ordered_pids(
+            HunterConfig(target="Gemini", serial="S1"),
+            self.outcome(),
+            [568, 26820, 7000],
+            discover_fn=_fake_discover(_discovered(), calls),
+            runner_factory=lambda serial: f"runner:{serial}",
+        )
+        assert pids == [26820, 568, 7000]  # shared system 9000 never added
+        assert calls == [("runner:S1", BARD, 0)]
+
+    def test_discovery_failure_falls_back_silently(self, caplog):
+        def boom(*args, **kwargs):
+            raise RuntimeError("adb gone")
+
+        with caplog.at_level(logging.DEBUG, logger="tlslibhunter"):
+            pids = discovery_ordered_pids(
+                HunterConfig(target="Gemini"), self.outcome(), [568, 7000], boom, lambda serial: None
+            )
+        assert pids == [568, 7000]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_no_package_keeps_order_without_discovery(self):
+        outcome = ProcessScanOutcome(target="Gemini", error="x", pid=1)
+        assert discovery_package(outcome, HunterConfig(target="Gemini")) is None
+        pids = discovery_ordered_pids(HunterConfig(target="Gemini"), outcome, [5, 4], _fake_discover(_discovered()))
+        assert pids == [5, 4]
+
+    def test_scan_all_processes_uses_injected_order(self):
+        scanned = []
+
+        def scan_one(cfg):
+            scanned.append(cfg.target)
+            return ProcessScanOutcome(target=cfg.target, result=_result(BARD, 6818, []))
+
+        def order(config, outcome, pids):
+            return list(reversed(pids))
+
+        scan_all_processes(HunterConfig(target="Gemini"), scan_one, _fake_find_related(_related()), order)
+        assert scanned == ["Gemini", "7000", "26820", "568"]
+
+    def test_default_order_without_device_keeps_related_order(self):
+        scanned = []
+
+        def scan_one(cfg):
+            scanned.append(cfg.target)
+            return ProcessScanOutcome(target=cfg.target, result=_result(BARD, 6818, []))
+
+        scan_all_processes(HunterConfig(target="Gemini"), scan_one, _fake_find_related(_related()))
+        assert scanned == ["Gemini", "568", "26820", "7000"]
+
+    def test_non_android_skips_ordering(self):
+        def scan_one(cfg):
+            return ProcessScanOutcome(target=cfg.target, result=_result("firefox", 1, [], platform="linux"))
+
+        def order(*args):
+            raise AssertionError("must not be called")
+
+        assert len(scan_all_processes(HunterConfig(target="firefox"), scan_one, _fake_find_related(None), order)) == 1

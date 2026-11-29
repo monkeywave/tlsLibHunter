@@ -1,0 +1,4 @@
+  * Task{b07c6cc #2285 type=standard I=com.google.android.apps.bard/.shellapp.BardEntryPointActivity U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=1}
+    topResumedActivity=ActivityRecord{55afb25 u0 com.google.android.googlequicksearchbox/com.google.android.apps.search.assistant.surfaces.voice.robin.main.MainActivity t2285}
+  * Task{e7c30b3 #2283 type=standard A=10187:com.android.chrome U=0 visible=false visibleRequested=false mode=fullscreen translucent=true sz=1}
+  ResumedActivity: ActivityRecord{55afb25 u0 com.google.android.googlequicksearchbox/com.google.android.apps.search.assistant.surfaces.voice.robin.main.MainActivity t2285}

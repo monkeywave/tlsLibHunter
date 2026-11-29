@@ -22,6 +22,18 @@ from tlslibhunter.utils.android_related import belongs_to_package, is_plausible_
 
 TOP_ACTIVITY_REASON = "top-activity"
 
+# Discovery's view of ``dumpsys activity activities``: the resumed activity plus
+# every task header (the stock grep keeps only the ResumedActivity lines).
+ACTIVITIES_COMMAND = "dumpsys activity activities | grep -E 'ResumedActivity|Task\\{|TaskRecord\\{'"
+
+# Resumed activity record and its task id: "ActivityRecord{55afb25 u0 pkg/.Act t2285}".
+_RESUMED_KEYS = ("topResumedActivity=", "mResumedActivity: ", "ResumedActivity: ")
+_RESUMED_TASK_RE = r"ActivityRecord\{\S+ u\d+ [A-Za-z0-9_.]+/\S+ t(\d+)\}"
+# "Task{b07c6cc #2285 type=standard I=pkg/.Act U=0 ..." or "A=10187:affinity" (older: TaskRecord, A=affinity).
+_TASK_HEADER_RE = re.compile(r"\b(?:Task|TaskRecord)\{\S+ #(\d+)\b([^}]*)")
+_TASK_INTENT_RE = re.compile(r"(?:^|\s)I=([A-Za-z0-9_.]+)/")
+_TASK_AFFINITY_RE = re.compile(r"(?:^|\s)A=(?:\d+:)?([A-Za-z0-9_.]+)")
+
 _OOM_HEADER_RE = re.compile(r"^\s*(?:Proc|PERS)\s*#\s*\d+:.*?\s(\d+):(\S+?)/\S+\s+\(([^)]*)\)")
 _ADJ_SOURCE_RE = re.compile(r"<=Proc\{(\d+):(\S+?)/[^}]*\}")
 
@@ -109,3 +121,35 @@ def delegate_packages(
         if is_plausible_delegate(package, target_package):
             delegates.append(package)
     return delegates
+
+
+def resumed_task_id(activities_text: str) -> int | None:
+    """Task id (``t<id>``) of the resumed activity, in the same key order as the foreground lookup."""
+    for key in _RESUMED_KEYS:
+        match = re.search(re.escape(key) + _RESUMED_TASK_RE, activities_text)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _task_root_from(attributes: str) -> str | None:
+    """Root package of a task header: ``I=<pkg>/...``, else the affinity after ``A=[<uid>:]``."""
+    for pattern in (_TASK_INTENT_RE, _TASK_AFFINITY_RE):
+        match = pattern.search(attributes)
+        if match:
+            return package_of(match.group(1))
+    return None
+
+
+def resumed_task_root(activities_text: str) -> str | None:
+    """Package that started the resumed activity's task, or None if the task cannot be found.
+
+    Task ids are unique across Android users, so the ``U=`` of the header needs no check.
+    """
+    task_id = resumed_task_id(activities_text)
+    if task_id is None:
+        return None
+    for match in _TASK_HEADER_RE.finditer(activities_text):
+        if int(match.group(1)) == task_id:
+            return _task_root_from(match.group(2))
+    return None

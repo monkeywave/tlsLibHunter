@@ -3,6 +3,12 @@
 A thin orchestrator: every process is scanned through the regular
 single-process path (injected as ``scan_one``), one after another. A failure in
 one process is recorded and never aborts the remaining scans.
+
+On Android the related PIDs are ordered by Frida-free process discovery
+(:func:`discovery_ordered_pids`): the attributable candidates of
+``discover(..., duration=0)`` (target, siblings, delegates, ... in discovery's
+ranking) come first, then the remaining related processes. If discovery fails,
+the related processes are scanned in their usual order.
 """
 
 from __future__ import annotations
@@ -64,6 +70,8 @@ class ProcessScanOutcome:
 
 ScanOne = Callable[[HunterConfig], ProcessScanOutcome]
 FindRelated = Callable[[str | None, int | None, str | None], Any]
+# (config, target outcome, related pids) -> pids in scan order.
+OrderPids = Callable[[HunterConfig, "ProcessScanOutcome", "list[int]"], "list[int]"]
 
 
 def config_for_pid(config: HunterConfig, pid: int) -> HunterConfig:
@@ -119,17 +127,74 @@ def related_pids_for(outcome: ProcessScanOutcome, config: HunterConfig, find_rel
     return [pid for pid in related.related_pids if pid != target_pid]
 
 
+def order_related_pids(discovered: list[int], related: list[int], target_pid: int | None) -> list[int]:
+    """Discovered PIDs first (in their order), then the other related PIDs; no target, no duplicates."""
+    ordered = [pid for pid in discovered + related if pid != target_pid]
+    return list(dict.fromkeys(ordered))
+
+
+def discovery_package(outcome: ProcessScanOutcome, config: HunterConfig) -> str | None:
+    """Package to discover for: the attached process' package, else a package-shaped target."""
+    from tlslibhunter.discovery.topology import is_valid_android_package
+    from tlslibhunter.utils.android_related import package_of
+
+    for name in (package_of(outcome.process_name), _target_package(config.target)):
+        if is_valid_android_package(name):
+            return name
+    return None
+
+
+def discovered_candidate_pids(
+    config: HunterConfig,
+    outcome: ProcessScanOutcome,
+    discover_fn: Callable | None = None,
+    runner_factory: Callable | None = None,
+) -> list[int]:
+    """PIDs of the attributable candidates of a single-sample discovery, in discovery's order."""
+    from tlslibhunter.discovery import engine
+
+    package = discovery_package(outcome, config)
+    if package is None:
+        return []
+    runner = (runner_factory or engine.make_adb_runner)(config.device_serial)
+    profile = (discover_fn or engine.discover)(runner, package, duration=0)
+    return [cand.pid for cand in engine.sort_candidates(profile.attributable_candidates())]
+
+
+def discovery_ordered_pids(
+    config: HunterConfig,
+    outcome: ProcessScanOutcome,
+    related: list[int],
+    discover_fn: Callable | None = None,
+    runner_factory: Callable | None = None,
+) -> list[int]:
+    """``related`` reordered by discovery (see the module docstring); unchanged if discovery fails."""
+    try:
+        discovered = discovered_candidate_pids(config, outcome, discover_fn, runner_factory)
+    except Exception as e:
+        logger.debug("--all-processes: discovery ordering unavailable, using the related-process order: %s", e)
+        return related
+    return order_related_pids(discovered, related, outcome.process_pid)
+
+
 def scan_all_processes(
     config: HunterConfig,
     scan_one: ScanOne,
     find_related: FindRelated | None = None,
+    order_pids: OrderPids | None = discovery_ordered_pids,
 ) -> list[ProcessScanOutcome]:
-    """Scan the target, then every related process; one outcome per process."""
+    """Scan the target, then every related process; one outcome per process.
+
+    ``order_pids`` (default :func:`discovery_ordered_pids`, None to disable)
+    decides the scan order of the related processes on Android.
+    """
     if find_related is None:
         from tlslibhunter.utils.android_related import find_related_processes as find_related
 
     target_outcome = safe_scan(scan_one, config)
     pids = related_pids_for(target_outcome, config, find_related)
+    if order_pids is not None and _is_android(target_outcome, config):
+        pids = order_pids(config, target_outcome, pids)
     if pids:
         logger.info("--all-processes: scanning %d related process(es): PIDs %s", len(pids), ", ".join(map(str, pids)))
     return [target_outcome] + [safe_scan(scan_one, config_for_pid(config, pid)) for pid in pids]

@@ -90,3 +90,25 @@ class TestProfile:
     def test_missing_schema_raises(self):
         with pytest.raises(ValueError):
             Profile.from_dict({"target": "x", "target_package": "x"})
+
+
+class TestProfileGapsAndStarttime:
+    def test_gaps_round_trip(self):
+        original = _profile()
+        original.gaps = [{"code": "no_root", "detail": "no root"}]
+        data = original.to_dict()
+        assert data["gaps"] == [{"code": "no_root", "detail": "no root"}]
+        assert Profile.from_dict(data) == original
+
+    def test_gaps_default_empty_and_old_profiles_load(self):
+        data = _profile().to_dict()
+        del data["gaps"]
+        assert Profile.from_dict(data).gaps == []
+        assert _profile().to_dict()["gaps"] == []
+
+    def test_starttime_round_trips_and_defaults_for_old_profiles(self):
+        data = _profile().to_dict()
+        data["candidates"][0]["starttime"] = 123456
+        del data["candidates"][1]["starttime"]
+        loaded = Profile.from_dict(data)
+        assert loaded.candidates[0].starttime == 123456 and loaded.candidates[1].starttime is None

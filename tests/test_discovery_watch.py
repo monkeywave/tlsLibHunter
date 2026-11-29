@@ -106,7 +106,7 @@ class FakeSampler:
         self.stop = stop
         self.calls = []
 
-    def __call__(self, runner, package, root, probe_evidence=None):
+    def __call__(self, runner, package, root, probe_evidence=None, **kwargs):
         self.calls.append((package, root, probe_evidence))
         result = self.snapshots.pop(0)
         if not self.snapshots:

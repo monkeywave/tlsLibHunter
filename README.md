@@ -6,11 +6,13 @@
 
 
 # TLSLibHunter
-![version](https://img.shields.io/badge/version-0.4.2-blue) [![PyPI version](https://badge.fury.io/py/tlslibhunter.svg)](https://badge.fury.io/py/tlslibhunter) [![Publish status](https://github.com/monkeywave/tlsLibHunter/actions/workflows/publish.yml/badge.svg?branch=main)](https://github.com/monkeywave/tlsLibHunter/actions/workflows/publish.yml)
+![version](https://img.shields.io/badge/version-0.4.3-blue) [![PyPI version](https://badge.fury.io/py/tlslibhunter.svg)](https://badge.fury.io/py/tlslibhunter) [![Publish status](https://github.com/monkeywave/tlsLibHunter/actions/workflows/publish.yml/badge.svg?branch=main)](https://github.com/monkeywave/tlsLibHunter/actions/workflows/publish.yml)
 [![Lint](https://github.com/monkeywave/tlsLibHunter/actions/workflows/lint.yml/badge.svg)](https://github.com/monkeywave/tlsLibHunter/actions/workflows/lint.yml)
 
 
 Identify and extract TLS/SSL libraries from running processes using dynamic instrumentation.
+> **Note:** tlsLibHunter identifies the TLS library that friTap needs to hook, but **does not extract TLS keys**; use [friTap](https://github.com/fkie-cad/friTap) for key extraction.
+> If friTap cannot hook your target, tlsLibHunter's results can help you add support for the library or provide useful details in a [friTap issue](https://github.com/fkie-cad/friTap/issues).
 
 ## Installation
 
